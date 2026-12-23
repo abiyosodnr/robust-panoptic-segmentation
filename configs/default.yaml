@@ -1,0 +1,73 @@
+# ==============================================================================
+# Default Configuration — Robust Panoptic Segmentation Pipeline
+# ==============================================================================
+seed: 42
+n_folds: 5
+
+classes:
+  num_classes: 4
+  stuff_ids: [1]
+  thing_ids: [2, 3, 4]
+  names:
+    1: architectural_envelope  # Stuff (ceiling, walls, structural floor)
+    2: furniture               # Thing (chairs, desks, tables, benches, podiums)
+    3: openings                # Thing (windows, glass panels, doors)
+    4: lighting_and_media      # Thing (ceiling lamps, projectors, screens, boards)
+
+data:
+  pmap_cache_max_side: 896
+  canonical_cache_max_side: 768
+  same_room_cosine_threshold: 0.80
+  online_mosaic_prob: 0.20
+
+preprocessing:
+  color_cast_threshold: 18.0
+  noise_sigma_denoise_threshold: 12.0
+  laplacian_blur_threshold: 42.0
+  mosaic_seam_threshold: 2.65
+  square_mosaic_seam_threshold: 1.95
+  orientation_conf_threshold: 0.78
+
+models:
+  orientation:
+    backbone: convnext_small.fb_in22k_ft_in1k
+    img_size: 320
+    epochs: 6
+    lr: 1.5e-4
+
+  mask2former_ade:
+    model_id: facebook/mask2former-swin-large-ade-panoptic
+    target_queries: 300
+    lr: 1.0e-4
+    ema_decay: 0.992
+
+  eomt_dinov2:
+    model_id: tue-mps/ade20k_panoptic_eomt_large_640
+    img_size: 640
+    target_queries: 200
+    lr: 8.0e-5
+    ema_decay: 0.992
+
+  mask2former_coco_hires:
+    model_id: facebook/mask2former-swin-large-coco-panoptic
+    target_queries: 350
+    lr: 9.0e-5
+    ema_decay: 0.992
+
+  yolo11x_things:
+    weights: yolo11x-seg.pt
+    max_det: 500
+    conf: 0.12
+    iou: 0.60
+
+hardware_tiers:
+  A100_80GB: { m2f_size: 768, m2f_hires: 832, m2f_bs: 4, grad_accum: 2, m2f_epochs: 26, eomt_epochs: 24, yolo_imgsz: 1024, yolo_epochs: 50 }
+  A100_40GB: { m2f_size: 640, m2f_hires: 768, m2f_bs: 2, grad_accum: 4, m2f_epochs: 24, eomt_epochs: 22, yolo_imgsz: 1024, yolo_epochs: 48 }
+  L4_24GB:   { m2f_size: 640, m2f_hires: 704, m2f_bs: 2, grad_accum: 4, m2f_epochs: 22, eomt_epochs: 20, yolo_imgsz: 896,  yolo_epochs: 42 }
+  T4_16GB:   { m2f_size: 512, m2f_hires: 640, m2f_bs: 1, grad_accum: 8, m2f_epochs: 20, eomt_epochs: 18, yolo_imgsz: 768,  yolo_epochs: 38 }
+
+ensemble:
+  optuna_trials_stage1: 75
+  optuna_trials_final: 90
+  stage2_max_pseudo_images: 260
+  stage2_min_mean_conf: 0.42

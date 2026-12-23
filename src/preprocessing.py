@@ -58,3 +58,81 @@ def compute_image_forensics(img_rgb: np.ndarray) -> dict:
         "h_seam_ratio": round(h_ratio, 3),
         "v_seam_ratio": round(v_ratio, 3),
         "mosaic_score": round(float(min(h_ratio, v_ratio)), 3),
+    }
+
+
+def adaptive_color_and_exposure_norm(
+    img_rgb: np.ndarray, fstats: dict | None = None
+) -> np.ndarray:
+    """Neutralize severe RGB color casts (Shades-of-Gray p=6) and lift dark/low-contrast scenes."""
+    if fstats is None:
+        fstats = compute_image_forensics(img_rgb)
+    out = img_rgb.astype(np.float32)
+
+    cc = fstats["color_cast"]
+    if cc > 18.0:
+        alpha = float(np.clip((cc - 18.0) / 30.0, 0.0, 0.88))
+        p = 6.0
+        norm_c = np.power(np.mean(np.power(np.clip(out, 1.0, 255.0), p), axis=(0, 1)), 1.0 / p)
+        gray_ref = float(np.mean(norm_c))
+        gains = np.clip(gray_ref / (norm_c + 1e-4), 0.55, 1.85)
+        wb = np.clip(out * gains[None, None, :], 0, 255)
+        out = (1.0 - alpha) * out + alpha * wb
+
+    if fstats["brightness"] < 82.0 or fstats["contrast"] < 34.0:
+        u8 = np.clip(out, 0, 255).astype(np.uint8)
+        lab = cv2.cvtColor(u8, cv2.COLOR_RGB2LAB)
+        clip = 2.5 if fstats["brightness"] < 65.0 else 1.8
+        clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8))
+        lab[:, :, 0] = clahe.apply(lab[:, :, 0])
+        enh = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB).astype(np.float32)
+        out = 0.65 * enh + 0.35 * out
+
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def restore_single_image(
+    img_rgb: np.ndarray, fstats: dict | None = None, max_proc: int = 1280
+) -> np.ndarray:
+    """Non-generative adaptive restoration: color WB + conditional NLM denoising / unsharp deblur."""
+    h, w = img_rgb.shape[:2]
+    if fstats is None:
+        fstats = compute_image_forensics(img_rgb)
+
+    work = adaptive_color_and_exposure_norm(img_rgb, fstats)
+    needs_denoise = fstats["noise_sigma"] > 12.0
+    needs_deblur = (not needs_denoise) and (fstats["lap_var"] < 42.0)
+    if not needs_denoise and not needs_deblur:
+        return work
+
+    resized = False
+    if max(h, w) > max_proc:
+        s = max_proc / float(max(h, w))
+        work = cv2.resize(
+            work,
+            (max(32, int(round(w * s))), max(32, int(round(h * s)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        resized = True
+
+    if needs_denoise:
+        h_str = float(np.clip(fstats["noise_sigma"] * 0.45, 6, 18))
+        work = cv2.fastNlMeansDenoisingColored(work, None, h_str, h_str, 7, 21)
+    elif needs_deblur:
+        blur = cv2.GaussianBlur(work, (0, 0), 2.0)
+        work = cv2.addWeighted(work, 1.5, blur, -0.5, 0)
+
+    if resized:
+        work = cv2.resize(work, (w, h), interpolation=cv2.INTER_CUBIC)
+    return work
+
+
+def detect_is_2x2_mosaic(img_rgb: np.ndarray, fstats: dict | None = None) -> bool:
+    """High-precision detector for 2x2 stitched multi-scene mosaics."""
+    if fstats is None:
+        fstats = compute_image_forensics(img_rgb)
+    if fstats["mosaic_score"] >= 2.65:
+        return True
+    if fstats["is_square"] == 1 and fstats["mosaic_score"] >= 1.95:
+        return True
+    return False
